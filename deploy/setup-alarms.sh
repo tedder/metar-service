@@ -9,9 +9,11 @@
 # run this with REGION set to it, with an SNS topic in that region.
 #
 # Alarms:
-#   metar-service-errors  handler_error log lines (the 502s) plus the Lambda Errors metric
-#                         (crashes and the 30 s timeout) is 2 or more in 15 minutes. A count, not a
-#                         rate: only about 30 invocations an hour, so one failure would be 12%.
+#   metar-service-errors  handler_error log lines plus the Lambda Errors metric (crashes and the
+#                         30 s timeout) is 2 or more in 15 minutes. A count, not a rate: only about
+#                         30 invocations an hour, so one failure would be 12%.
+#                         Upstream outages are filtered out (timeout, HTTP 5xx, "fetch failed"),
+#                         so a fault that keeps the Lambda from reaching AWC is not alarmed either.
 #   metar-service-oom     a REPORT line with "Error Type: Runtime.OutOfMemory": one is enough
 #   metar-service-memory  Max Memory Used from the REPORT lines is 144 MB or more (90% of 160 MB)
 set -eu
@@ -24,7 +26,8 @@ MEM_LIMIT_MB=${MEM_LIMIT_MB:-160}
 MEM_ALARM_MB=$(( MEM_LIMIT_MB * 9 / 10 ))
 
 aws logs put-metric-filter --region "$REGION" --log-group-name "$GROUP" \
-  --filter-name metar-handler-errors --filter-pattern '"handler_error"' \
+  --filter-name metar-handler-errors \
+  --filter-pattern '"handler_error" -"aborted due to timeout" -"Upstream HTTP 5" -"fetch failed"' \
   --metric-transformations metricName=HandlerErrors,metricNamespace=MetarService,metricValue=1,defaultValue=0
 
 aws logs put-metric-filter --region "$REGION" --log-group-name "$GROUP" \
@@ -43,7 +46,7 @@ aws cloudwatch put-metric-alarm --region "$REGION" --alarm-name metar-service-oo
   --treat-missing-data notBreaching --alarm-actions "$TOPIC" --ok-actions "$TOPIC"
 
 aws cloudwatch put-metric-alarm --region "$REGION" --alarm-name metar-service-errors \
-  --alarm-description "metar-service: 2+ handler errors (502s) or Lambda errors in 15 min. Logs: $GROUP in $REGION" \
+  --alarm-description "metar-service: 2+ handler errors (not counting upstream timeouts, 5xx or fetch failures) or Lambda errors in 15 min. Logs: $GROUP in $REGION" \
   --metrics '[
     {"Id":"h","MetricStat":{"Metric":{"Namespace":"MetarService","MetricName":"HandlerErrors"},"Period":900,"Stat":"Sum"},"ReturnData":false},
     {"Id":"l","MetricStat":{"Metric":{"Namespace":"AWS/Lambda","MetricName":"Errors","Dimensions":[{"Name":"FunctionName","Value":"'"$FN"'"}]},"Period":900,"Stat":"Sum"},"ReturnData":false},
